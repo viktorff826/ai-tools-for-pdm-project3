@@ -119,6 +119,36 @@ class DispatcherTests(unittest.TestCase):
                                ("Рубашка велика. Носила её в офис. Ярлыки на месте, комплект полный.", "RC-6001"))
         self.assertEqual(self.analyze()["analysis"]["route"], DENY)
 
+    def test_apparel_damage_requires_manual_review_without_authorization(self):
+        for phrase in ("На ткани есть дырка", "На рукаве есть повреждение"):
+            with self.subTest(phrase=phrase):
+                result = self.app.test_cli_runner().invoke(args=["reset-data", "--yes"])
+                self.assertEqual(result.exit_code, 0)
+                with closing(sqlite3.connect(self.database)) as connection, connection:
+                    connection.execute("UPDATE messages SET body = body || ? WHERE case_id = ?",
+                                       (f" {phrase}.", "RC-6001"))
+
+                case = self.analyze()
+                analysis = case["analysis"]
+                self.assertEqual(analysis["route"], MANUAL)
+                self.assertIn("повреждении", analysis["explanation"])
+                self.assertEqual(analysis["facts"]["damage"]["quote"], f"{phrase}.")
+                self.assertIn("C-4", analysis["rule_ids"])
+                self.assertEqual(self.decide(case, APPROVE).status_code, 422)
+                reviewed = self.decide(case, MANUAL)
+                self.assertEqual(reviewed.status_code, 200)
+                self.assertIsNone(reviewed.get_json()["authorization"])
+                with closing(sqlite3.connect(self.database)) as connection:
+                    self.assertEqual(connection.execute("SELECT COUNT(*) FROM authorizations").fetchone()[0], 0)
+
+    def test_negated_apparel_damage_preserves_approval(self):
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("UPDATE messages SET body = body || ? WHERE case_id = ?",
+                               (" На ткани дырок нет.", "RC-6001"))
+        analysis = self.analyze()["analysis"]
+        self.assertEqual(analysis["route"], APPROVE)
+        self.assertNotIn("damage", analysis["facts"])
+
     def test_valid_openai_response_remains_advisory(self):
         self.app.config.update(MODE="openai", MODEL_KEY="test-value", MODEL=DEFAULT_MODEL)
 
